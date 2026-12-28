@@ -464,142 +464,217 @@ function clusterCompatible(group) {
   return Object.keys(buckets).map(function(k){ return buckets[k]; });
 }
 
-function mergeGroup(group) {
-  if (group.length === 1) return group[0];
-  var base = group[0];
-  for (var i = 1; i < group.length; i++) {
-    var o = group[i];
-    base.n = preferName(base.n, o.n);
-    base.club = mergeClubs(base.club, o.club);
-    base.g = preferScalar(base.g, o.g);
-    base.y = preferScalar(base.y, o.y);
-    base.r = mergeRaces([base.r, o.r]);
+function mergeCluster(members) {
+  if (members.length === 1) {
+    var only = members[0];
+    only.c = (only.r || []).length;
+    return only;
   }
-  return base;
+  var n = "";
+  var g = null, y = null, club = "";
+  members.forEach(function(a) {
+    n = preferName(n, a.n);
+    if (!g) g = genderOf(a);
+    if (!y) y = yearOf(a);
+    club = mergeClubs(club, a.club);
+  });
+  var races = mergeRaces(members.map(function(a){ return a.r; }));
+  var out = { n: n, c: races.length, r: races };
+  if (g) out.g = g;
+  if (y) out.y = y;
+  if (club) out.club = club;
+  return out;
 }
 
-var groups = {};
-A.forEach(function(a) {
-  var k = nameKey(a.n);
-  if (!k) return;
-  if (!groups[k]) groups[k] = [];
-  groups[k].push(a);
-});
-var merged = [];
-Object.keys(groups).forEach(function(k) {
-  var clusters = clusterCompatible(groups[k]);
-  clusters.forEach(function(c){ merged.push(mergeGroup(c)); });
-});
-A = merged;
-
-// Stats
-var meets = {}, athletes = A.length, races = 0;
-A.forEach(function(a){ (a.r||[]).forEach(function(r){ races++; if(r.m) meets[r.m]=1; }); });
-var stats = document.getElementById('stats');
-stats.innerHTML = '<div class="stat"><b>'+athletes+'</b><span>Athletes</span></div><div class="stat"><b>'+races+'</b><span>Races</span></div><div class="stat"><b>'+Object.keys(meets).length+'</b><span>Meets</span></div>';
-
-function tab(name) {
-  document.querySelectorAll('.tabs button').forEach(function(b){ b.classList.remove('on'); });
-  document.getElementById('tab-'+name).classList.add('on');
-  ['search','best','rank'].forEach(function(p){ document.getElementById('panel-'+p).hidden = p!==name; });
-  if (name==='best') best();
-  if (name==='rank') rank();
-}
-
-function go() {
-  var q = document.getElementById('q').value.trim().toLowerCase();
-  var list = document.getElementById('list');
-  var status = document.getElementById('status');
-  if (q.length < 2) { list.innerHTML=''; status.textContent=''; return; }
-  var hits = A.filter(function(a){ return (a.n||'').toLowerCase().indexOf(q)>=0; }).slice(0,50);
-  status.textContent = hits.length + ' match' + (hits.length===1?'':'es') + (hits.length===50?' (showing first 50)':'');
-  list.innerHTML = hits.map(function(a,i){
-    return '<div class="row" onclick="show('+i+')"><b>'+esc(a.n)+'</b> <span class="muted">'+esc(a.club||'')+'</span> <span class="pill">'+(a.g||'')+'</span></div>';
-  }).join('');
-  window._hits = hits;
-}
-
-function show(i) {
-  var a = window._hits[i];
-  var d = document.getElementById('detail');
-  var races = (a.r||[]).sort(function(x,y){ return (y.d||'').localeCompare(x.d||''); });
-  d.innerHTML = '<h3>'+esc(a.n)+'</h3><p class="muted">'+esc(a.club||'')+' · '+(a.g||'')+' · born '+(a.y||'?')+'</p>' +
-    '<table><tr><th>Event</th><th>Time</th><th>Meet</th><th>Date</th><th>Place</th></tr>' +
-    races.map(function(r){
-      var splits = r.s && r.s.length ? '<div class="splits">'+r.s.join(' · ')+'</div>' : '';
-      var rt = r.rt ? ' <span class="muted">RT '+r.rt+'</span>' : '';
-      return '<tr><td>'+esc(r.e||'')+'</td><td class="time">'+esc(r.t||'')+rt+'</td><td>'+esc(r.m||'')+'</td><td>'+esc(r.d||'')+'</td><td>'+(r.p||'')+'</td></tr>' +
-        (splits ? '<tr><td colspan="5">'+splits+'</td></tr>' : '');
-    }).join('') + '</table>';
-}
-
-function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, function(c){ return {'&':'&','<':'<','>':'>'}[c]; }); }
-
-function best() {
-  var q = document.getElementById('bq').value.trim().toLowerCase();
-  var out = document.getElementById('best-out');
-  var status = document.getElementById('best-status');
-  var bests = [];
-  A.forEach(function(a){
-    var byEvent = {};
-    (a.r||[]).forEach(function(r){
-      if (!r.t || !r.e) return;
-      var key = r.e + '|' + (r.cs||'');
-      if (!byEvent[key] || timeToSec(r.t) < timeToSec(byEvent[key].t)) byEvent[key] = r;
-    });
-    Object.keys(byEvent).forEach(function(k){
-      var r = byEvent[k];
-      if (!q || (a.n||'').toLowerCase().indexOf(q)>=0 || (r.e||'').toLowerCase().indexOf(q)>=0) {
-        bests.push({n:a.n, e:r.e, t:r.t, m:r.m, d:r.d, cs:r.cs, g:a.g});
+function mergeAthletes(list) {
+  var groups = {};
+  var empty = [];
+  (list || []).forEach(function(a, idx) {
+    var k = nameKey(a && a.n);
+    if (!k) { empty.push(a); return; }
+    if (!groups[k]) groups[k] = [];
+    groups[k].push(a);
+  });
+  var out = empty.slice();
+  var report = { groupsConsidered: 0, mergedGroups: 0, recordsMergedAway: 0, merges: [] };
+  Object.keys(groups).forEach(function(k) {
+    var g = groups[k];
+    if (g.length === 1) { out.push(g[0]); return; }
+    report.groupsConsidered++;
+    var clusters = clusterCompatible(g);
+    clusters.forEach(function(c) {
+      if (c.length > 1) {
+        report.mergedGroups++;
+        report.recordsMergedAway += (c.length - 1);
+        report.merges.push({
+          key: k,
+          from: c.map(function(a) {
+            return { n: a.n, g: a.g, y: a.y, club: a.club, c: a.c || (a.r || []).length, meets: uniqueMeets(a) };
+          })
+        });
       }
+      out.push(mergeCluster(c));
     });
   });
-  bests.sort(function(x,y){ return timeToSec(x.t)-timeToSec(y.t); });
-  status.textContent = bests.length + ' best times' + (bests.length>200 ? ' (showing first 200)' : '');
-  out.innerHTML = '<table><tr><th>Athlete</th><th>Event</th><th>Time</th><th>Course</th><th>Meet</th><th>Date</th></tr>' +
-    bests.slice(0,200).map(function(b){ return '<tr><td>'+esc(b.n)+'</td><td>'+esc(b.e)+'</td><td class="time">'+esc(b.t)+'</td><td>'+esc(b.cs||'')+'</td><td>'+esc(b.m||'')+'</td><td>'+esc(b.d||'')+'</td></tr>'; }).join('') + '</table>';
+  out.sort(function(a, b){ return String(a.n || "").localeCompare(String(b.n || "")); });
+  report.before = list.length;
+  report.after = out.length;
+  return { athletes: out, report: report };
 }
 
-function timeToSec(t) {
-  if (!t) return 1e9;
-  t = String(t).replace(/[^0-9.:]/g,'');
-  var parts = t.split(':');
-  if (parts.length === 2) return parseFloat(parts[0])*60 + parseFloat(parts[1]);
-  if (parts.length === 3) return parseFloat(parts[0])*3600 + parseFloat(parts[1])*60 + parseFloat(parts[2]);
-  return parseFloat(t) || 1e9;
+function uniqueMeets(a) {
+  var m = {};
+  (a.r || []).forEach(function(r){ if (r.m) m[r.m] = 1; });
+  return Object.keys(m);
 }
 
-function rank() {
-  var e = document.getElementById('re').value;
-  var c = document.getElementById('rc').value;
-  var g = document.getElementById('rg').value;
-  var out = document.getElementById('rank-out');
-  var status = document.getElementById('rank-status');
-  if (!e) { out.innerHTML=''; status.textContent='Select an event'; return; }
-  var list = [];
-  A.forEach(function(a){
-    (a.r||[]).forEach(function(r){
-      if (r.e === e && (!c || r.cs === c) && (!g || a.g === g || (g==='M' && a.g==='O'))) {
-        list.push({n:a.n, t:r.t, m:r.m, d:r.d, p:r.p, cs:r.cs, club:a.club});
-      }
-    });
-  });
-  list.sort(function(x,y){ return timeToSec(x.t)-timeToSec(y.t); });
-  status.textContent = list.length + ' performances';
-  out.innerHTML = '<table><tr><th>Rank</th><th>Athlete</th><th>Time</th><th>Club</th><th>Meet</th><th>Date</th></tr>' +
-    list.slice(0,100).map(function(r,i){ return '<tr><td>'+(i+1)+'</td><td>'+esc(r.n)+'</td><td class="time">'+esc(r.t)+'</td><td>'+esc(r.club||'')+'</td><td>'+esc(r.m||'')+'</td><td>'+esc(r.d||'')+'</td></tr>'; }).join('') + '</table>';
-}
-
-// Populate event select
-var events = {};
-A.forEach(function(a){ (a.r||[]).forEach(function(r){ if(r.e) events[r.e]=1; }); });
-var sel = document.getElementById('re');
-sel.innerHTML = '<option value="">Select event…</option>' + Object.keys(events).sort().map(function(e){ return '<option>'+e+'</option>'; }).join('');
-
-// Initial
-go();
+  var _merged = mergeAthletes(A);
+  A = _merged.athletes;
 })();
 </script>
-<footer>Swimming Results Dashboard · Data from public result files · Updated 28 December 2026</footer>
+<script>
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"})[c];});}
+function timeKey(t){
+  if(!t) return 1e12;
+  var p=String(t).split(":");
+  if(p.length===3) return (+p[0])*3600+(+p[1])*60+(+p[2]);
+  if(p.length===2) return (+p[0])*60+(+p[1]);
+  return +p[0];
+}
+function stats(){
+  var meets={};
+  var nRes=0, nRt=0, nSp=0;
+  A.forEach(function(a){
+    (a.r||[]).forEach(function(r){
+      nRes++;
+      if(r.m) meets[r.m]=1;
+      if(r.rt) nRt++;
+      if(r.s&&r.s.length) nSp++;
+    });
+  });
+  var items=[["Athletes",A.length],["Meets",Object.keys(meets).length],["Results",nRes],["With RT",nRt],["With splits",nSp]];
+  document.getElementById("stats").innerHTML=items.map(function(x){return '<div class="stat"><b>'+x[1].toLocaleString()+'</b><span>'+x[0]+'</span></div>';}).join("");
+  var evs={};
+  A.forEach(function(a){(a.r||[]).forEach(function(r){if(r.e) evs[r.e]=(evs[r.e]||0)+1;});});
+  var names=Object.keys(evs).sort(function(a,b){
+    var oa=["50 Free","100 Free","200 Free","400 Free","500 Free","800 Free","1500 Free","1650 Free","50 Back","100 Back","200 Back","50 Breast","100 Breast","200 Breast","50 Fly","100 Fly","200 Fly","100 IM","200 IM","400 IM"].indexOf(a);
+    var ob=["50 Free","100 Free","200 Free","400 Free","500 Free","800 Free","1500 Free","1650 Free","50 Back","100 Back","200 Back","50 Breast","100 Breast","200 Breast","50 Fly","100 Fly","200 Fly","100 IM","200 IM","400 IM"].indexOf(b);
+    if(oa<0) oa=999; if(ob<0) ob=999;
+    if(oa!==ob) return oa-ob;
+    return evs[b]-evs[a]||a.localeCompare(b);
+  });
+  var sel=document.getElementById("re");
+  sel.innerHTML=names.map(function(n){return "<option value=\""+esc(n)+"\">"+esc(n)+"</option>";}).join("");
+  if(names.indexOf("100 Free")>=0) sel.value="100 Free";
+}
+function tab(id){
+  ["search","best","rank"].forEach(function(t){
+    document.getElementById("panel-"+t).hidden=(t!==id);
+    document.getElementById("tab-"+t).className=(t===id)?"on":"";
+  });
+  if(id==="best") best();
+  if(id==="rank") rank();
+}
+function go(){
+  var q=document.getElementById("q").value.toLowerCase().trim();
+  var list=document.getElementById("list");
+  var status=document.getElementById("status");
+  var detail=document.getElementById("detail");
+  detail.innerHTML="";
+  if(q.length<2){list.innerHTML="";status.textContent="Type at least 2 characters to search "+A.length.toLocaleString()+" athletes";return;}
+  var m=A.filter(function(a){return a.n.toLowerCase().indexOf(q)!==-1;});
+  status.textContent=m.length+" match"+(m.length===1?"":"es")+" of "+A.length.toLocaleString();
+  if(!m.length){list.innerHTML="<p>No matches</p>";return;}
+  var h="<table><tr><th>Name</th><th>Club</th><th>YOB</th><th>Results</th></tr>";
+  var showN=Math.min(m.length,25);
+  for(var i=0;i<showN;i++){
+    var a=m[i];
+    h+='<tr class="row" data-i="'+A.indexOf(a)+'"><td>'+esc(a.n)+(a.g?'<span class="pill">'+esc(a.g)+"</span>":"")+"</td><td>"+esc(a.club||"—")+"</td><td>"+(a.y||"—")+"</td><td>"+(a.c||(a.r||[]).length)+"</td></tr>";
+  }
+  h+="</table>";
+  if(m.length>showN) h+="<p class='muted'>Showing first "+showN+" of "+m.length+". Type more of the name to narrow the list.</p>";
+  list.innerHTML=h;
+  document.querySelectorAll("#list .row").forEach(function(r){
+    r.onclick=function(){show(parseInt(this.getAttribute("data-i"),10));};
+  });
+  if(m.length===1) show(A.indexOf(m[0]));
+  else detail.innerHTML='<p class="muted">Click an athlete to see their races</p>';
+}
+function show(i){
+  var a=A[i]; if(!a) return;
+  var races=(a.r||[]).slice().sort(function(x,y){return (y.d||"").localeCompare(x.d||"")||(x.e||"").localeCompare(y.e||"");});
+  var h="<h3>"+esc(a.n)+" — "+races.length+" results</h3>";
+  if(a.club||a.y||a.g){h+="<p class='muted'>"+[a.g,a.y?("YOB "+a.y):"",a.club].filter(Boolean).join(" · ")+"</p>";}
+  h+="<table><tr><th>Event</th><th>Time</th><th>RT</th><th>Splits</th><th>Place</th><th>Round</th><th>Meet</th><th>Date</th></tr>";
+  for(var i=0;i<races.length;i++){
+    var r=races[i];
+    var ev=esc(r.e)+(r.cs?'<span class="pill">'+esc(r.cs)+"</span>":"");
+    var spl=r.s&&r.s.length?('<span class="splits">'+esc(r.s.join(" · "))+"</span>"):"—";
+    h+="<tr><td>"+ev+"</td><td class='time'>"+esc(r.t)+"</td><td>"+(r.rt!=null?esc(r.rt):"—")+"</td><td>"+spl+"</td><td>"+(r.p||"—")+"</td><td>"+(r.rnd||"—")+"</td><td>"+esc(r.m||"")+"</td><td>"+esc(r.d||"")+"</td></tr>";
+  }
+  h+="</table>";
+  document.getElementById("detail").innerHTML=h;
+}
+function best(){
+  var q=(document.getElementById("bq").value||"").toLowerCase().trim();
+  var rows=[];
+  A.forEach(function(a){
+    if(q && a.n.toLowerCase().indexOf(q)===-1 && !(q.length>=2)) return;
+    var pbs={};
+    (a.r||[]).forEach(function(r){
+      var k=r.e+"|"+(r.cs||"");
+      if(!pbs[k]||timeKey(r.t)<timeKey(pbs[k].t)) pbs[k]=r;
+    });
+    Object.keys(pbs).forEach(function(k){
+      var r=pbs[k];
+      if(q && a.n.toLowerCase().indexOf(q)===-1 && (r.e||"").toLowerCase().indexOf(q)===-1) return;
+      rows.push({n:a.n,g:a.g,e:r.e,cs:r.cs,t:r.t,rt:r.rt,m:r.m,d:r.d,p:r.p});
+    });
+  });
+  rows.sort(function(a,b){return a.e.localeCompare(b.e)||(a.cs||"").localeCompare(b.cs||"")||timeKey(a.t)-timeKey(b.t)||a.n.localeCompare(b.n);});
+  document.getElementById("best-status").textContent=rows.length.toLocaleString()+" personal bests"+(q?" matching “"+q+"”":"");
+  var h="<table><tr><th>Athlete</th><th>Event</th><th>Time</th><th>RT</th><th>Meet</th><th>Date</th></tr>";
+  var n=Math.min(rows.length,200);
+  for(var i=0;i<n;i++){
+    var r=rows[i];
+    h+="<tr><td>"+esc(r.n)+"</td><td>"+esc(r.e)+(r.cs?'<span class="pill">'+esc(r.cs)+"</span>":"")+"</td><td class='time'>"+esc(r.t)+"</td><td>"+(r.rt||"—")+"</td><td>"+esc(r.m||"")+"</td><td>"+esc(r.d||"")+"</td></tr>";
+  }
+  h+="</table>";
+  if(rows.length>n) h+="<p class='muted'>Showing first "+n+" of "+rows.length.toLocaleString()+". Filter by athlete or event to narrow the list.</p>";
+  document.getElementById("best-out").innerHTML=h;
+}
+function rank(){
+  var ev=document.getElementById("re").value;
+  var cs=document.getElementById("rc").value;
+  var g=document.getElementById("rg").value;
+  var bests=[];
+  A.forEach(function(a){
+    if(g && a.g && a.g!==g) return;
+    var pb=null;
+    (a.r||[]).forEach(function(r){
+      if(r.e!==ev) return;
+      if(cs && r.cs && r.cs!==cs) return;
+      if(!pb||timeKey(r.t)<timeKey(pb.t)) pb={a:a,r:r};
+    });
+    if(pb) bests.push(pb);
+  });
+  bests.sort(function(x,y){return timeKey(x.r.t)-timeKey(y.r.t);});
+  document.getElementById("rank-status").textContent=bests.length.toLocaleString()+" athletes ranked in "+ev+(cs?" "+cs:"");
+  var h="<table><tr><th>#</th><th>Athlete</th><th>Time</th><th>RT</th><th>Place at meet</th><th>Meet</th><th>Date</th></tr>";
+  var n=Math.min(bests.length,100);
+  for(var i=0;i<n;i++){
+    var a=bests[i].a,r=bests[i].r;
+    h+="<tr><td>"+(i+1)+"</td><td>"+esc(a.n)+(a.g?'<span class="pill">'+esc(a.g)+"</span>":"")+"</td><td class='time'>"+esc(r.t)+"</td><td>"+(r.rt||"—")+"</td><td>"+(r.p||"—")+"</td><td>"+esc(r.m||"")+(r.cs?'<span class="pill">'+esc(r.cs)+"</span>":"")+"</td><td>"+esc(r.d||"")+"</td></tr>";
+  }
+  h+="</table>";
+  document.getElementById("rank-out").innerHTML=h;
+}
+document.addEventListener("DOMContentLoaded",function(){
+  stats();
+  document.getElementById("status").textContent="Ready — "+A.length.toLocaleString()+" athletes loaded. Type at least 2 characters.";
+});
+</script>
+<footer>Live dashboard · official Hy-Tek and PDF results · includes NCAA D1 (SCY)</footer>
 </body>
 </html>
+
